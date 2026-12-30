@@ -165,7 +165,7 @@ macro_rules! tokens {
 /// This is exported to enable easily alternate parsing, verification of string slices,
 /// or rendering. The forms follow asciimath's own. The default tokenizer also accepts each form as
 /// a spelling of the same token; see [`asciimath_spellings`].
-pub static ASCIIMATH_TOKENS: [TokenSpelling; 429] = {
+pub static ASCIIMATH_TOKENS: [TokenSpelling; 431] = {
     use SymbolClass::{Glyph, Joining, JoiningName, Leading, LeadingName, Name, Space};
     use Token::{
         Binary, CloseBracket, Frac, Function, OpenBracket, OpenCloseBracket, Sep, Sign, Sub, Super,
@@ -190,19 +190,19 @@ pub static ASCIIMATH_TOKENS: [TokenSpelling; 429] = {
         Unary => "bb", "mathbf", "sf", "mathsf", "bbb", "mathbb", "cc", "mathcal", "tt", "mathtt",
             "fr", "mathfrak", "it", "mathit", "bbit", "bbsf", "sfit", "bbsfit", "bbcc", "bbfr";
         Binary => "frac", "root", "stackrel", "overset", "underset", "color", "id", "class";
-        // greek symbols
+        // greek symbols; `ϵ` is the lunate epsilon, which no asciimath name renders as
         Symbol(Glyph) => "alpha" => "α", "Alpha" => "Α", "beta" => "β", "Beta" => "Β",
             "chi" => "χ", "Chi" => "Χ", "delta" => "δ", "Delta" => "Δ", "epsi" => "ε",
-            "Epsi" => "Ε", "epsilon" => "ε", "Epsilon" => "Ε", "varepsilon" => "ϵ", "eta" => "η",
+            "Epsi" => "Ε", "epsilon" => "ε", "Epsilon" => "Ε", "varepsilon" => "ɛ", "eta" => "η",
             "Eta" => "Η", "gamma" => "γ", "Gamma" => "Γ", "iota" => "ι", "Iota" => "Ι",
             "kappa" => "κ", "Kappa" => "Κ", "varkappa" => "ϰ", "lambda" => "λ", "Lambda" => "Λ",
             "lamda" => "λ", "Lamda" => "Λ", "mu" => "μ", "Mu" => "Μ", "nu" => "ν", "Nu" => "Ν",
-            "omega" => "ω", "Omega" => "Ω", "phi" => "φ", "varphi" => "ϕ", "Phi" => "Φ",
+            "omega" => "ω", "Omega" => "Ω", "phi" => "ϕ", "varphi" => "φ", "Phi" => "Φ",
             "pi" => "π", "Pi" => "Π", "varpi" => "ϖ", "psi" => "ψ", "Psi" => "Ψ", "rho" => "ρ",
             "Rho" => "Ρ", "varrho" => "ϱ", "sigma" => "σ", "Sigma" => "Σ", "tau" => "τ",
             "Tau" => "Τ", "theta" => "θ", "vartheta" => "ϑ", "Theta" => "Θ", "Vartheta" => "ϴ",
             "upsilon" => "υ", "Upsilon" => "Υ", "xi" => "ξ", "Xi" => "Ξ", "zeta" => "ζ",
-            "Zeta" => "Ζ";
+            "Zeta" => "Ζ", "ϵ";
         // operations
         // `//` is division drawn with a slash, and `\\` the set difference drawn with a backslash
         Symbol(Joining) => "*" => "⋅", "cdot" => "⋅", "**" => "∗", "ast" => "∗", "***" => "⋆",
@@ -249,7 +249,7 @@ pub static ASCIIMATH_TOKENS: [TokenSpelling; 429] = {
             "enspace" => "\u{2002}", "thinspace" => "\u{2009}";
         Symbol(Glyph) => "del" => "∂", "partial" => "∂", "grad" => "∇", "nabla" => "∇",
             "O/" => "∅", "emptyset" => "∅", "oo" => "∞", "infty" => "∞", "aleph" => "ℵ",
-            "..." => "…", "ldots" => "…", "/_" => "∠", "angle" => "∠", "/_\\" => "△",
+            "...", "…", "ldots" => "...", "/_" => "∠", "angle" => "∠", "/_\\" => "△",
             "triangle" => "△", "'" => "′", "prime" => "′", "cdots" => "⋯", "vdots" => "⋮",
             "ddots" => "⋱", "square" => "□", "CC" => "ℂ", "NN" => "ℕ", "QQ" => "ℚ", "RR" => "ℝ",
             "ZZ" => "ℤ", "ell" => "ℓ", "hbar" => "ℏ";
@@ -973,6 +973,38 @@ mod tests {
                 .iter()
                 .any(|entry| entry.spelling == "aprox")
         );
+    }
+
+    #[test]
+    fn similar_forms_are_the_ones_asciimath_uses() {
+        for (spelling, unicode) in [
+            ("epsilon", "\u{3b5}"),
+            ("varepsilon", "\u{25b}"),
+            ("phi", "\u{3d5}"),
+            ("varphi", "\u{3c6}"),
+            ("ldots", "..."),
+        ] {
+            let entry = ASCIIMATH_TOKENS
+                .iter()
+                .find(|entry| entry.spelling == spelling);
+            assert_eq!(
+                entry.and_then(|entry| entry.unicode),
+                Some(unicode),
+                "{spelling}"
+            );
+        }
+    }
+
+    #[test]
+    fn typed_characters_no_name_renders_as_are_symbols() {
+        for typed in ["\u{3f5}", "\u{2026}"] {
+            let tokens: Vec<_> = Tokenizer::new(typed).collect();
+            assert_eq!(*tokens, [(typed, Token::Symbol(SymbolClass::Glyph))]);
+            let entry = ASCIIMATH_TOKENS
+                .iter()
+                .find(|entry| entry.spelling == typed);
+            assert_eq!(entry.map(|entry| entry.unicode), Some(None), "{typed}");
+        }
     }
 
     #[test]
