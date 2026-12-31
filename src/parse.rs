@@ -1302,6 +1302,14 @@ mod tests {
     }
 
     #[test]
+    fn function_ends_at_the_grapheme_boundary_before_its_argument() {
+        let expr = super::parse("tanh\u{302}");
+        let expected =
+            Expression::from_iter([Func::without_scripts("tan", Simple::Ident("h\u{302}"))]);
+        assert_eq!(expr, expected);
+    }
+
+    #[test]
     fn complex_function() {
         let expr = super::parse("sin_cos a cos^b c");
         let expected = [Func::with_sub(

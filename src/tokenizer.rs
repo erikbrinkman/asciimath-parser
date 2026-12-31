@@ -2,7 +2,7 @@ use crate::prefix_map::{HashPrefixMap, PrefixMap};
 use std::collections::VecDeque;
 use std::iter::FusedIterator;
 use std::sync::LazyLock;
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 /// A parsed token label
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -335,7 +335,7 @@ static DEFAULT_TOKENS: LazyLock<DefaultTokens> =
 // TODO allow for negative sign preceeding numbers?
 fn strip_number(inp: &str) -> Option<(&str, &str)> {
     let mut seen_decimal = false;
-    let mut len = inp
+    let len = inp
         .bytes()
         .position(|byte| match byte {
             b'.' if !seen_decimal => {
@@ -347,10 +347,7 @@ fn strip_number(inp: &str) -> Option<(&str, &str)> {
         })
         .unwrap_or(inp.len());
     // a mark on the last digit makes that digit part of the grapheme after the number
-    if !ends_on_grapheme(inp, len) {
-        len -= 1;
-    }
-    let (number, rest) = inp.split_at(len);
+    let (number, rest) = inp.split_at(floor_grapheme_boundary(inp, len));
     if number.is_empty() || number == "." {
         None
     } else {
@@ -370,20 +367,39 @@ fn strip_text(inp: &str) -> Option<(&str, &str)> {
     Some((&inp[1..=len], &inp[len + 2..]))
 }
 
-/// Whether the first `len` bytes of `inp` end between two graphemes
-fn ends_on_grapheme(inp: &str, len: usize) -> bool {
+/// The last grapheme boundary at or before byte `len`
+fn floor_grapheme_boundary(inp: &str, len: usize) -> usize {
     let bytes = inp.as_bytes();
     match (len.checked_sub(1).map(|last| bytes[last]), bytes.get(len)) {
-        (None, _) | (_, None) => true,
+        (None, _) | (_, None) => len,
         // two ascii characters are two graphemes, except a carriage return and line feed
-        (Some(last), Some(&next)) if last.is_ascii() && next.is_ascii() => {
-            !(last == b'\r' && next == b'\n')
+        (Some(b'\r'), Some(b'\n')) => len - 1,
+        (Some(last), Some(&next)) if last.is_ascii() && next.is_ascii() => len,
+        _ => {
+            // Check the candidate directly so successive lookups don't rescan the prefix.
+            let mut cursor = GraphemeCursor::new(len, inp.len(), true);
+            if cursor.is_boundary(inp, 0) == Ok(true) {
+                len
+            } else {
+                cursor.prev_boundary(inp, 0).ok().flatten().unwrap_or(0)
+            }
         }
-        _ => inp
-            .grapheme_indices(true)
-            .map(|(index, _)| index)
-            .take_while(|&index| index <= len)
-            .any(|index| index == len),
+    }
+}
+
+/// The longest nonempty token that ends between graphemes
+fn token_prefix(mut inp: &str, tokens: &impl PrefixMap<Token>) -> Option<(usize, Token)> {
+    loop {
+        let (len, &token) = tokens.get_longest_prefix(inp)?;
+        let end = floor_grapheme_boundary(inp, len);
+        if end == 0 {
+            return None;
+        }
+        if end == len {
+            return Some((len, token));
+        }
+        // The match split a grapheme. Try again without that whole grapheme.
+        inp = &inp[..end];
     }
 }
 
@@ -391,7 +407,7 @@ fn ends_on_grapheme(inp: &str, len: usize) -> bool {
 fn first_grapheme(inp: &str) -> Option<&str> {
     match inp.as_bytes() {
         [] => None,
-        [first, ..] if first.is_ascii() && ends_on_grapheme(inp, 1) => Some(&inp[..1]),
+        [first, ..] if first.is_ascii() && floor_grapheme_boundary(inp, 1) == 1 => Some(&inp[..1]),
         _ => inp.graphemes(true).next(),
     }
 }
@@ -481,9 +497,16 @@ impl<'a, 'b, T> Tokenizer<'a, 'b, T> {
             Some('{') => '}',
             _ => return,
         };
+        if floor_grapheme_boundary(rest, 1) != 1 {
+            return;
+        }
         let (open, after_open) = rest.split_at(1);
         self.queued.push_back((open, Token::OpenBracket));
-        if let Some(len) = after_open.find(close) {
+        if let Some((len, _)) = after_open.match_indices(close).find(|&(i, _)| {
+            // A prepend can join from the left and a combining mark from the right.
+            floor_grapheme_boundary(after_open, i) == i
+                && floor_grapheme_boundary(after_open, i + 1) == i + 1
+        }) {
             let (text, after_text) = after_open.split_at(len);
             let (close, remaining) = after_text.split_at(1);
             self.queued.push_back((text, Token::Text));
@@ -514,10 +537,7 @@ where
         if !space.is_empty() {
             self.remaining = rest;
             Some((space, Token::Space))
-        } else if let Some((len, &token)) = self.token_map.get_longest_prefix(self.remaining)
-            && len > 0
-            && ends_on_grapheme(self.remaining, len)
-        {
+        } else if let Some((len, token)) = token_prefix(self.remaining, self.token_map) {
             let (pref, rem) = self.remaining.split_at(len);
             self.remaining = rem;
             if token == Token::Unary && TEXT_COMMANDS.contains(&pref) {
@@ -549,10 +569,7 @@ where
                     rest.starts_with(char::is_whitespace)
                         || strip_number(rest).is_some()
                         || strip_text(rest).is_some()
-                        || self
-                            .token_map
-                            .get_longest_prefix(rest)
-                            .is_some_and(|(len, _)| len > 0 && ends_on_grapheme(rest, len))
+                        || token_prefix(rest, self.token_map).is_some()
                 })
                 .map_or(self.remaining.len(), |(i, _)| i);
             // len == 0 only at end of input, since nothing matches at the current position
@@ -740,6 +757,35 @@ mod tests {
                 ("+", Token::Sign),
                 ("c", Token::Ident),
                 ("a=\u{338}b", Token::Ident),
+            ]
+        );
+    }
+
+    #[test]
+    fn longest_token_ending_on_a_grapheme_boundary() {
+        let tokens: Vec<_> = Tokenizer::new("sinh sinh\u{302}")
+            .filter(not_space)
+            .collect();
+        assert_eq!(
+            *tokens,
+            [
+                ("sinh", Token::Function),
+                ("sin", Token::Function),
+                ("h\u{302}", Token::Ident),
+            ]
+        );
+    }
+
+    #[test]
+    fn identifier_run_stops_before_a_token_at_a_grapheme_boundary() {
+        let token_map = HashPrefixMap::from_iter(asciimath_spellings());
+        let tokens: Vec<_> = Tokenizer::with_tokens("xycosh\u{302}", &token_map, false).collect();
+        assert_eq!(
+            *tokens,
+            [
+                ("xy", Token::Ident),
+                ("cos", Token::Function),
+                ("h\u{302}", Token::Ident),
             ]
         );
     }
@@ -1138,6 +1184,36 @@ mod tests {
                 ("d", Token::Ident),
             ]
         );
+    }
+
+    #[test]
+    fn literal_text_requires_a_grapheme_boundary_after_the_open() {
+        let tokens = HashPrefixMap::from_iter([("text", Token::Unary), ("text(", Token::Binary)]);
+        for single in [true, false] {
+            let words: Vec<_> = Tokenizer::with_tokens("text(\u{301}", &tokens, single).collect();
+            assert_eq!(
+                *words,
+                [("text", Token::Unary), ("(\u{301}", Token::Operator)]
+            );
+        }
+    }
+
+    #[test]
+    fn literal_text_closes_only_at_a_grapheme_boundary() {
+        let tokens = HashPrefixMap::from_iter([("mbox", Token::Unary), ("mbox[x]", Token::Binary)]);
+        for single in [true, false] {
+            let words: Vec<_> =
+                Tokenizer::with_tokens("mbox[x]\u{301}\u{600}]y]", &tokens, single).collect();
+            assert_eq!(
+                *words,
+                [
+                    ("mbox", Token::Unary),
+                    ("[", Token::OpenBracket),
+                    ("x]\u{301}\u{600}]y", Token::Text),
+                    ("]", Token::CloseBracket),
+                ]
+            );
+        }
     }
 
     #[test]

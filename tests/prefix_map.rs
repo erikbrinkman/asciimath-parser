@@ -19,6 +19,24 @@ impl PrefixMap<Token> for LinearPrefixMap {
     }
 }
 
+#[test]
+fn custom_map_can_skip_multiple_prefixes_that_miss_a_grapheme_boundary() {
+    let map = LinearPrefixMap(vec![
+        ("λ", Token::Function),
+        ("λβ", Token::Unary),
+        ("λβ\u{301}δ", Token::Binary),
+    ]);
+    let tokens: Vec<_> = Tokenizer::with_tokens("λβ\u{301}δ\u{302}", &map, true).collect();
+    assert_eq!(
+        tokens,
+        [
+            ("λ", Token::Function),
+            ("β\u{301}", Token::Ident),
+            ("δ\u{302}", Token::Ident),
+        ]
+    );
+}
+
 fn random_string<V>(rng: &mut impl Rng, tokens: &[(&str, V)]) -> String {
     let token = Choose::new(tokens).unwrap();
     let choice = WeightedIndex::new([1, 1, 3]).unwrap();
