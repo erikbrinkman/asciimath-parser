@@ -1,4 +1,4 @@
-use crate::prefix_map::{HashPrefixMap, PrefixMap};
+use crate::prefix_map::{HashPrefixMap, PrefixMap, ends_on_grapheme};
 use std::collections::VecDeque;
 use std::iter::FusedIterator;
 use std::sync::LazyLock;
@@ -370,23 +370,6 @@ fn strip_text(inp: &str) -> Option<(&str, &str)> {
     Some((&inp[1..=len], &inp[len + 2..]))
 }
 
-/// Whether the first `len` bytes of `inp` end between two graphemes
-fn ends_on_grapheme(inp: &str, len: usize) -> bool {
-    let bytes = inp.as_bytes();
-    match (len.checked_sub(1).map(|last| bytes[last]), bytes.get(len)) {
-        (None, _) | (_, None) => true,
-        // two ascii characters are two graphemes, except a carriage return and line feed
-        (Some(last), Some(&next)) if last.is_ascii() && next.is_ascii() => {
-            !(last == b'\r' && next == b'\n')
-        }
-        _ => inp
-            .grapheme_indices(true)
-            .map(|(index, _)| index)
-            .take_while(|&index| index <= len)
-            .any(|index| index == len),
-    }
-}
-
 /// The grapheme at the start of `inp`, if it isn't empty
 fn first_grapheme(inp: &str) -> Option<&str> {
     match inp.as_bytes() {
@@ -740,6 +723,32 @@ mod tests {
                 ("+", Token::Sign),
                 ("c", Token::Ident),
                 ("a=\u{338}b", Token::Ident),
+            ]
+        );
+    }
+
+    #[test]
+    fn shorter_token_before_accented_letter() {
+        let tokens: Vec<_> = Tokenizer::new("sinh sinh\u{302}")
+            .filter(not_space)
+            .collect();
+        assert_eq!(
+            *tokens,
+            [
+                ("sinh", Token::Function),
+                ("sin", Token::Function),
+                ("h\u{302}", Token::Ident),
+            ]
+        );
+
+        let token_map = HashPrefixMap::from_iter(asciimath_spellings());
+        let runs: Vec<_> = Tokenizer::with_tokens("xycosh\u{302}", &token_map, false).collect();
+        assert_eq!(
+            *runs,
+            [
+                ("xy", Token::Ident),
+                ("cos", Token::Function),
+                ("h\u{302}", Token::Ident),
             ]
         );
     }
